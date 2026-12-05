@@ -683,7 +683,9 @@ impl Renderer {
                     self.last = Last::Inline;
                 }
                 Event::HardBreak => {
-                    self.output.write_str("  \n")?;
+                    // Trailing spaces alone on a line would make it blank and end the paragraph.
+                    self.output
+                        .write_str(if self.output.line_start { "\\\n" } else { "  \n" })?;
                     self.last = Last::Inline;
                 }
                 Event::Rule => {
