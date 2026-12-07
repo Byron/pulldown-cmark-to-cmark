@@ -109,7 +109,32 @@ mod inline_elements {
     use crate::fmt::fmts_with_options;
 
     use super::source_range;
-    use super::{fmts_both, CmarkToCmarkOptions};
+    use super::{assert_events_eq_both, fmts_both, CmarkToCmarkOptions};
+
+    #[test]
+    fn hard_break_at_line_start() {
+        assert_eq!(fmts_both("a\n\\\nb"), "a\n\\\nb");
+        for input in ["a\n\\\nb", "a\\\n\\\nb", "> a\n> \\\n> b", "* a\n  \\\n  b"] {
+            assert_events_eq_both(input);
+        }
+    }
+
+    #[test]
+    fn hard_break_before_indented_inline_content() {
+        assert_eq!(fmts_both("a\n\\\n<span>"), "a\n\\\n<span>");
+        let input = "a\n\\\n    <div>";
+        assert_eq!(fmts_both(input), input);
+        for input in [
+            input,
+            "a  \n    <!-- comment -->",
+            "> a\n> \\\n>     <div>",
+            "* a\n  \\\n      <div>",
+            "a\n\\\n    :definition",
+            "a\n\\\n    [^note]: text\n\n[^note]: footnote",
+        ] {
+            assert_events_eq_both(input);
+        }
+    }
 
     #[test]
     fn image() {
