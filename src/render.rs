@@ -531,6 +531,8 @@ impl Renderer {
             let event = &events[i].event;
             self.before(event)?;
             let previous = std::mem::take(&mut self.last);
+            // Four spaces after the container prefix keep block openers inside a continuation.
+            let continuation = self.output.line_start && matches!(previous, Last::Inline);
             match event {
                 Event::Start(tag) => {
                     let body = &events[i + 1..ends[i]];
@@ -625,22 +627,30 @@ impl Renderer {
                     {
                         header.push_str(&text);
                     }
-                    if self.raw_text() {
-                        self.output.write_str(&text)?;
+                    let escaped;
+                    let spelling = if self.raw_text() {
+                        text.as_ref()
                     } else if let Some(source) = source.as_deref().filter(|_| source_spelling) {
-                        self.output.write_str(source)?;
+                        source
                     } else {
                         let encode_end = delimiters.encode_edges()
                             && matches!(after, Some(Event::Start(Tag::Emphasis | Tag::Strong)));
-                        let escaped = self.escape_text(
+                        escaped = self.escape_text(
                             &text,
                             after,
                             options,
                             (encode_start, encode_end),
                             delimiters.literal_runs(),
                         );
-                        self.output.write_str(&escaped)?;
+                        &escaped
+                    };
+                    if continuation
+                        && spelling.starts_with(':')
+                        && self.parser_options.contains(ParserOptions::ENABLE_DEFINITION_LIST)
+                    {
+                        self.output.write_str("    ")?;
                     }
+                    self.output.write_str(spelling)?;
                     self.last = Last::Inline;
                 }
                 Event::Code(text) => {
@@ -672,11 +682,17 @@ impl Renderer {
                     }
                     self.last = Last::Inline;
                 }
-                Event::Html(text) | Event::InlineHtml(text) => {
-                    self.output.write_str(text)?;
-                    if matches!(event, Event::InlineHtml(_)) {
-                        self.last = Last::Inline;
+                Event::Html(text) => self.output.write_str(text)?,
+                Event::InlineHtml(text) => {
+                    if continuation {
+                        let line = text.split(['\r', '\n']).next().unwrap_or_default();
+                        if Parser::new(&format!("a\n{line}")).any(|event| matches!(event, Event::Start(Tag::HtmlBlock)))
+                        {
+                            self.output.write_str("    ")?;
+                        }
                     }
+                    self.output.write_str(text)?;
+                    self.last = Last::Inline;
                 }
                 Event::SoftBreak => {
                     self.output.newline()?;
@@ -709,6 +725,19 @@ impl Renderer {
                     self.separator = options.newlines_after_rule.max(1);
                 }
                 Event::FootnoteReference(name) => {
+                    if continuation
+                        && events.get(i + 1).is_some_and(|e| match &e.event {
+                            Event::Text(text) => e
+                                .source
+                                .as_deref()
+                                .filter(|_| source_spelling)
+                                .unwrap_or(text)
+                                .starts_with(':'),
+                            _ => false,
+                        })
+                    {
+                        self.output.write_str("    ")?;
+                    }
                     write!(self.output, "[^{name}]")?;
                     self.last = Last::Inline;
                 }

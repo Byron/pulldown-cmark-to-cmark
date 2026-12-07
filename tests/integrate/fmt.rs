@@ -120,6 +120,23 @@ mod inline_elements {
     }
 
     #[test]
+    fn hard_break_before_indented_inline_content() {
+        assert_eq!(fmts_both("a\n\\\n<span>"), "a\n\\\n<span>");
+        let input = "a\n\\\n    <div>";
+        assert_eq!(fmts_both(input), input);
+        for input in [
+            input,
+            "a  \n    <!-- comment -->",
+            "> a\n> \\\n>     <div>",
+            "* a\n  \\\n      <div>",
+            "a\n\\\n    :definition",
+            "a\n\\\n    [^note]: text\n\n[^note]: footnote",
+        ] {
+            assert_events_eq_both(input);
+        }
+    }
+
+    #[test]
     fn image() {
         assert_eq!(fmts_both("![a](b)\n![c][d]\n\n[d]: e"), "![a](b)\n![c][d]\n\n[d]: e");
     }
