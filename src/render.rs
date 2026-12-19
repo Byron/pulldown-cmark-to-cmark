@@ -1468,7 +1468,10 @@ impl Renderer {
                         self.output
                             .write_str(if link_type == LinkType::Collapsed { "][]" } else { "]" })?;
                     }
-                    _ => close_link(&dest_url, &title, &mut self.output, LinkType::Inline)?,
+                    _ => {
+                        let in_table = self.in_table();
+                        close_link(&dest_url, &title, &mut self.output, LinkType::Inline, in_table)?;
+                    }
                 }
                 self.last = Last::Inline;
             }
@@ -1670,7 +1673,7 @@ impl Renderer {
                 }
                 first = false;
                 write!(output, "[{}", reference.0)?;
-                close_link(&reference.1, &reference.2, &mut output, LinkType::Shortcut)?;
+                close_link(&reference.1, &reference.2, &mut output, LinkType::Shortcut, false)?;
             }
         }
         Ok(output.text)

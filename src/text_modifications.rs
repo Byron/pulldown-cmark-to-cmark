@@ -1,7 +1,7 @@
 use pulldown_cmark::LinkType;
 use std::fmt::{self, Write};
 
-pub(crate) fn close_link<F>(uri: &str, title: &str, f: &mut F, link_type: LinkType) -> fmt::Result
+pub(crate) fn close_link<F>(uri: &str, title: &str, f: &mut F, link_type: LinkType, in_table: bool) -> fmt::Result
 where
     F: fmt::Write,
 {
@@ -29,12 +29,12 @@ where
     };
 
     if needs_brackets {
-        write!(f, "]{separator}<{}>", EscapeDestination(uri))?;
+        write!(f, "]{separator}<{}>", EscapeDestination(uri, in_table))?;
     } else {
-        write!(f, "]{separator}{}", EscapeDestination(uri))?;
+        write!(f, "]{separator}{}", EscapeDestination(uri, in_table))?;
     }
     if !title.is_empty() {
-        write!(f, " \"{title}\"", title = EscapeLinkTitle(title))?;
+        write!(f, " \"{title}\"", title = EscapeLinkTitle(title, in_table))?;
     }
     if link_type != LinkType::Shortcut {
         f.write_char(')')?;
@@ -43,12 +43,14 @@ where
     Ok(())
 }
 
-struct EscapeDestination<'a>(&'a str);
+struct EscapeDestination<'a>(&'a str, bool);
 
 impl fmt::Display for EscapeDestination<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for c in self.0.chars() {
+        let Self(text, in_table) = *self;
+        for c in text.chars() {
             match c {
+                '|' if in_table => f.write_str(r"\|")?,
                 '&' => f.write_str("&amp;")?,
                 '\n' => f.write_str("&#10;")?,
                 '\r' => f.write_str("&#13;")?,
@@ -63,15 +65,17 @@ impl fmt::Display for EscapeDestination<'_> {
     }
 }
 
-struct EscapeLinkTitle<'a>(&'a str);
+struct EscapeLinkTitle<'a>(&'a str, bool);
 
 /// Writes a link title with double quotes escaped.
 /// See https://spec.commonmark.org/0.30/#link-title for the rules around
 /// link titles and the characters they may contain.
 impl fmt::Display for EscapeLinkTitle<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for c in self.0.chars() {
+        let Self(text, in_table) = *self;
+        for c in text.chars() {
             match c {
+                '|' if in_table => f.write_str(r"\|")?,
                 '&' => f.write_str("&amp;")?,
                 '"' => f.write_str(r#"\""#)?,
                 '\\' => f.write_str(r"\\")?,

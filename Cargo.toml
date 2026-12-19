@@ -6,7 +6,8 @@ authors = [
     "Dylan Owen <dyltotheo@gmail.com>",
     "Alessandro Ogier <alessandro.ogier@gmail.com>",
     "Zixian Cai <2891235+caizixian@users.noreply.github.com>",
-    "Andrew Lyjak <andrew.lyjak@gmail.com>"]
+    "Andrew Lyjak <andrew.lyjak@gmail.com>",
+    "Boulea7"]
 
 description = "Convert pulldown-cmark Events back to the string they were parsed from"
 license = "Apache-2.0"

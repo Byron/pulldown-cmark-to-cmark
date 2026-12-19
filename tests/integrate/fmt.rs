@@ -660,7 +660,19 @@ mod table {
     use indoc::indoc;
     use pretty_assertions::assert_eq;
 
-    use super::fmte;
+    use super::{assert_events_eq_both, fmte};
+
+    #[test]
+    fn pipes_in_inline_destinations_and_titles_do_not_split_cells() {
+        assert_events_eq_both(indoc!(
+            r#"
+                | Link | Meaning |
+                | ---- | ------- |
+                | [filter](a\|b) | either |
+                | ![plot](plot.png "x\|y") | axes |
+            "#
+        ));
+    }
 
     #[test]
     fn block_markers_in_cells_do_not_need_escaping() {
