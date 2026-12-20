@@ -1634,6 +1634,7 @@ impl Renderer {
                 _ => {
                     if matches!(c, '*' | '[' | ']' | '`' | '<' | '~')
                         || (c == '\\' && text[i + 1..].chars().next().map_or(true, |c| c.is_ascii_punctuation()))
+                        || (c == '\\' && line_end && matches!(&text[i + 1..], " " | "\t"))
                         || (c == '>' && i == 0 && !in_table)
                         || (c == '^'
                             && (self.parser_options.contains(ParserOptions::ENABLE_SUPERSCRIPT)

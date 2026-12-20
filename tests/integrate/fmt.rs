@@ -115,6 +115,12 @@ mod inline_elements {
     fn trailing_text_whitespace_is_not_break_syntax() {
         for input in [
             "Alpha&#32;&#32;\nBeta",
+            "Alpha&#92;&#32;\nBeta",
+            "Alpha&#92;&#9;\nBeta",
+            "Alpha&#92;&#32;  \nBeta",
+            "Alpha&#92;&#32;",
+            "Alpha&#92;&#92;&#32;\nBeta",
+            "Alpha!&#92;&#92;&#92;&#9;\nBeta",
             "Alpha&#9;\nBeta",
             "Alpha&#32;  \nBeta",
             "Alpha&#32;",
