@@ -9,6 +9,21 @@
 * Add yourself to the `authors` line in the [`Cargo.toml`][cargo-authors] file.
 * Initiate a pull request
 
+### Downstream need
+
+Every issue and pull request must address a problem from a real use case for
+`pulldown-cmark-to-cmark`. Give a concrete example that shows what someone is
+trying to accomplish and what goes wrong. The example may come from a downstream
+project or an individual workflow, and you may anonymize it. In a pull request,
+you may link to an issue that documents the example.
+
+Proactive performance fixes are exempt from the downstream requirement only if
+they reduce asymptotic time complexity. In the pull request description, state
+the time complexity before and after the change and include benchmark results
+for both versions.
+
+Security-related work is exempt from the downstream requirement.
+
 ### Commit messages and AI contributions
 
 All contributors must follow the [commit-message and AI communication rules](AGENTS.md).
