@@ -1594,6 +1594,12 @@ impl Renderer {
             && (self.output.line_start
                 || self.output.text.is_empty()
                 || self.frames.last().is_some_and(|f| f.start == self.output.text.len()));
+        let line_end = match next {
+            Some(Event::Start(tag)) => is_block(tag.to_end()),
+            Some(Event::End(tag)) => is_block(*tag),
+            None | Some(Event::SoftBreak | Event::HardBreak | Event::Rule) => true,
+            _ => false,
+        };
         let marker_end = text.as_bytes().get(1).map_or(
             matches!(next, None | Some(Event::End(_) | Event::SoftBreak | Event::HardBreak)),
             |c| c.is_ascii_whitespace() || matches!(c, b'-' | b'+' | b'='),
@@ -1617,10 +1623,11 @@ impl Renderer {
                 '\r' => escaped.push_str("&#13;"),
                 '&' => escaped.push_str("&amp;"),
                 ' ' | '\t'
-                    if i == 0
-                        && (self.output.line_start
-                            || self.frames.last().is_some_and(|f| f.start == self.output.text.len())
-                            || self.output.text.is_empty()) =>
+                    if i + 1 == text.len() && line_end
+                        || i == 0
+                            && (self.output.line_start
+                                || self.frames.last().is_some_and(|f| f.start == self.output.text.len())
+                                || self.output.text.is_empty()) =>
                 {
                     escaped.push_str(if c == ' ' { "&#32;" } else { "&#9;" })
                 }
