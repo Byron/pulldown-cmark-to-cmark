@@ -112,6 +112,26 @@ mod inline_elements {
     use super::{assert_events_eq_both, fmts_both, CmarkToCmarkOptions};
 
     #[test]
+    fn trailing_text_whitespace_is_not_break_syntax() {
+        for input in [
+            "Alpha&#32;&#32;\nBeta",
+            "Alpha&#92;&#32;\nBeta",
+            "Alpha&#92;&#9;\nBeta",
+            "Alpha&#92;&#32;  \nBeta",
+            "Alpha&#92;&#32;",
+            "Alpha&#92;&#92;&#32;\nBeta",
+            "Alpha!&#92;&#92;&#92;&#9;\nBeta",
+            "Alpha&#9;\nBeta",
+            "Alpha&#32;  \nBeta",
+            "Alpha&#32;",
+            "# Title&#9;",
+            "* Item&#32;\n  * Child",
+        ] {
+            assert_events_eq_both(input);
+        }
+    }
+
+    #[test]
     fn hard_break_at_line_start() {
         assert_eq!(fmts_both("a\n\\\nb"), "a\n\\\nb");
         for input in ["a\n\\\nb", "a\\\n\\\nb", "> a\n> \\\n> b", "* a\n  \\\n  b"] {
