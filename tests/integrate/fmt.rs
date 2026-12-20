@@ -660,7 +660,32 @@ mod table {
     use indoc::indoc;
     use pretty_assertions::assert_eq;
 
-    use super::fmte;
+    use super::{assert_events_eq_both, fmte};
+
+    #[test]
+    fn pipes_in_inline_destinations_and_titles_do_not_split_cells() {
+        assert_events_eq_both(indoc!(
+            r#"
+                | Link | Meaning |
+                | ---- | ------- |
+                | [filter](a\|b) | either |
+                | ![plot](plot.png "x\|y") | axes |
+            "#
+        ));
+    }
+
+    #[test]
+    fn linked_image_pipes_are_escaped_only_inside_the_table() {
+        let markdown = indoc!(
+            r"
+            |h|
+            |-|
+            |[![x](a\|b)](c\|d)|
+
+            [![x](a|b)](c|d)"
+        );
+        assert_eq!(super::fmts_both(markdown), markdown);
+    }
 
     #[test]
     fn block_markers_in_cells_do_not_need_escaping() {

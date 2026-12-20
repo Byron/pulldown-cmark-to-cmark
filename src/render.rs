@@ -212,6 +212,7 @@ pub(crate) struct Renderer {
     at_start: bool,
     output: Output,
     frames: Vec<Frame>,
+    table_depth: usize,
     separator: usize,
     last: Last,
     last_list: Option<(usize, bool, char)>,
@@ -231,6 +232,7 @@ impl Renderer {
             at_start: true,
             output: Output::default(),
             frames: Vec::new(),
+            table_depth: 0,
             separator: 0,
             last: Last::Other,
             last_list: None,
@@ -1268,6 +1270,7 @@ impl Renderer {
                 frame.prefix = "    ".into();
             }
             Tag::Table(_) => {
+                self.table_depth += 1;
                 frame.content = Content::Table { headers: Vec::new() };
             }
             Tag::TableHead | Tag::TableRow => {}
@@ -1468,12 +1471,18 @@ impl Renderer {
                         self.output
                             .write_str(if link_type == LinkType::Collapsed { "][]" } else { "]" })?;
                     }
-                    _ => close_link(&dest_url, &title, &mut self.output, LinkType::Inline)?,
+                    _ => {
+                        let in_table = self.in_table();
+                        close_link(&dest_url, &title, &mut self.output, LinkType::Inline, in_table)?;
+                    }
                 }
                 self.last = Last::Inline;
             }
             Tag::FootnoteDefinition(_) => {}
-            Tag::Table(_) => self.separator = options.newlines_after_table.max(2),
+            Tag::Table(_) => {
+                self.table_depth -= 1;
+                self.separator = options.newlines_after_table.max(2);
+            }
             Tag::TableCell => {
                 let Content::Cell { text } = frame.content else {
                     return Err(Error::UnexpectedEvent);
@@ -1567,7 +1576,7 @@ impl Renderer {
     }
 
     fn in_table(&self) -> bool {
-        self.frames.iter().any(|f| matches!(f.tag, Tag::Table(_)))
+        self.table_depth != 0
     }
 
     fn escape_text(
@@ -1670,7 +1679,7 @@ impl Renderer {
                 }
                 first = false;
                 write!(output, "[{}", reference.0)?;
-                close_link(&reference.1, &reference.2, &mut output, LinkType::Shortcut)?;
+                close_link(&reference.1, &reference.2, &mut output, LinkType::Shortcut, false)?;
             }
         }
         Ok(output.text)
