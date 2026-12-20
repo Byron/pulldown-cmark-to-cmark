@@ -675,6 +675,19 @@ mod table {
     }
 
     #[test]
+    fn linked_image_pipes_are_escaped_only_inside_the_table() {
+        let markdown = indoc!(
+            r"
+            |h|
+            |-|
+            |[![x](a\|b)](c\|d)|
+
+            [![x](a|b)](c|d)"
+        );
+        assert_eq!(super::fmts_both(markdown), markdown);
+    }
+
+    #[test]
     fn block_markers_in_cells_do_not_need_escaping() {
         // GFM §4.10: cells parse inlines; block-level elements cannot be inserted.
         for (input, expected) in [
