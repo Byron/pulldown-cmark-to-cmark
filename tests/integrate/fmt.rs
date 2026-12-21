@@ -222,6 +222,23 @@ mod inline_elements {
     }
 
     #[test]
+    fn shortcut_and_collapsed_links_with_whitespace_in_labels() {
+        for markdown in [
+            "[\nc]\n\n[c]: e",
+            "*a* [\nc]\n\n[c]: e",
+            "[c\nd][]\n\n[c d]: e",
+            "*a* [c\nd][]\n\n[c d]: e",
+            "![c\nd]\n\n[c d]: e",
+            "*a* [c  \nd]\n\n[c d]: e",
+            "*a* [c  d] [c\td][] [`c  d`]\n\n[c d]: e\n[`c d`]: f",
+            "* **a** ([\n  `c`], [d])\n\n[`c`]: e\n[d]: f",
+        ] {
+            assert_eq!(fmts_both(markdown), markdown);
+        }
+        super::assert_events_eq_both("> *a* [c\n> d]\n\n[c d]: e");
+    }
+
+    #[test]
     fn multiple_shortcut_links() {
         assert_eq!(
             fmts_both("[a](b)\n[c] [d]\n\n[c]: e\n[d]: f"),

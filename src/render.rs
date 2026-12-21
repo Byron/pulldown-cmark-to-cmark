@@ -1457,7 +1457,11 @@ impl Renderer {
                         self.references
                             .push((id.into_string(), dest_url.into_string(), title.into_string()));
                     }
-                    LinkType::Collapsed | LinkType::Shortcut if !original_label && !id.is_empty() => {
+                    LinkType::Collapsed | LinkType::Shortcut
+                        if !original_label
+                            && !id.is_empty()
+                            && link_label_id(&self.output.text[label_start..], &self.output.prefix) != *id =>
+                    {
                         // A filter edited the children but kept the old ID. An
                         // explicit reference preserves both the edit and target.
                         write!(self.output, "][{id}]")?;
@@ -1465,7 +1469,13 @@ impl Renderer {
                             .push((id.into_string(), dest_url.into_string(), title.into_string()));
                     }
                     LinkType::Collapsed | LinkType::Shortcut => {
-                        let label = self.output.text[label_start..].to_owned();
+                        // The rendered label can contain line breaks and container
+                        // prefixes, which the ID omits.
+                        let label = if id.is_empty() {
+                            self.output.text[label_start..].to_owned()
+                        } else {
+                            id.into_string()
+                        };
                         self.references
                             .push((label, dest_url.into_string(), title.into_string()));
                         self.output
@@ -1919,6 +1929,20 @@ fn label_matches(id: &str, body: &[BufferedEvent], image: bool, parser_options: 
             && parsed.len() >= 4
             && parsed[2..parsed.len() - 2] == expected
     }
+}
+
+// The parser reports a shortcut or collapsed link's label as its ID after
+// skipping container prefixes on continuation lines, collapsing each run of
+// whitespace into one space, and trimming whitespace at both ends.
+fn link_label_id(label: &str, prefix: &str) -> String {
+    let mut lines = label.split('\n');
+    let first = lines.next().unwrap_or_default();
+    let words: Vec<_> = std::iter::once(first)
+        .chain(lines.map(|line| line.strip_prefix(prefix).unwrap_or(line)))
+        .flat_map(|line| line.split(|c: char| matches!(c, '\t'..='\r' | ' ')))
+        .filter(|word| !word.is_empty())
+        .collect();
+    words.join(" ")
 }
 
 // Check source spelling and delimiter choices after rendering the whole block,
