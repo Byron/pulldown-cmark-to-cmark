@@ -206,6 +206,40 @@ struct DelimiterContext {
     starts_with_punctuation: bool,
 }
 
+#[derive(Clone, Copy, Default)]
+struct ListShape {
+    inline: bool,
+    // Only zero, one, and more than one affect the resulting list layout.
+    paragraphs: u8,
+    blocks: u8,
+    items: u8,
+}
+
+impl ListShape {
+    fn child(&mut self, event: &Event<'_>) {
+        match event {
+            Event::Start(tag) => {
+                if is_block(tag.to_end()) {
+                    self.blocks = self.blocks.saturating_add(1);
+                    if matches!(tag, Tag::Paragraph) {
+                        self.paragraphs = self.paragraphs.saturating_add(1);
+                    }
+                } else {
+                    self.inline = true;
+                }
+            }
+            Event::End(_) | Event::Rule => {}
+            _ => self.inline = true,
+        }
+    }
+}
+
+struct StartContext {
+    prefer_underscore: bool,
+    delimiters: Option<DelimiterContext>,
+    list: ListShape,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Renderer {
     parser_options: ParserOptions,
@@ -470,11 +504,29 @@ impl Renderer {
             Vec::new()
         };
         let mut prefer_underscore = vec![false; events.len()];
-        let mut open = Vec::new();
+        let mut lists = Vec::<ListShape>::new();
+        let mut open = Vec::<usize>::new();
         let mut emphasis = Vec::new();
         for (i, event) in events.iter().enumerate() {
+            // A list only uses facts about its immediate children and their
+            // children. Count those once, without rescanning nested lists.
+            if let Some(&list) = open.len().checked_sub(2).and_then(|parent| open.get(parent)) {
+                if matches!(events[list].event, Event::Start(Tag::List(_))) {
+                    lists[list].child(&event.event);
+                }
+            }
             match &event.event {
                 Event::Start(tag) => {
+                    if matches!(tag, Tag::List(_)) && lists.is_empty() {
+                        lists.resize(events.len(), ListShape::default());
+                    }
+                    if matches!(tag, Tag::Item) {
+                        if let Some(&list) = open.last() {
+                            if matches!(events[list].event, Event::Start(Tag::List(_))) {
+                                lists[list].items = lists[list].items.saturating_add(1);
+                            }
+                        }
+                    }
                     open.push(i);
                     if matches!(tag, Tag::Emphasis) || (run_delimiters && matches!(tag, Tag::Strong)) {
                         emphasis.push(i);
@@ -567,7 +619,17 @@ impl Renderer {
                             .after
                             .is_some_and(|c| !c.is_whitespace() && underscore_boundary(Some(c))),
                     });
-                    self.start(tag, body, sibling, options, prefer_underscore[i], run_context)?;
+                    self.start(
+                        tag,
+                        body,
+                        sibling,
+                        options,
+                        StartContext {
+                            prefer_underscore: prefer_underscore[i],
+                            delimiters: run_context,
+                            list: lists.get(i).copied().unwrap_or_default(),
+                        },
+                    )?;
                     if let Tag::Link {
                         link_type: LinkType::Collapsed | LinkType::Shortcut,
                         id,
@@ -895,9 +957,13 @@ impl Renderer {
         body: &[BufferedEvent],
         sibling: Option<&Event<'_>>,
         options: &Options<'_>,
-        prefer_underscore: bool,
-        run_context: Option<DelimiterContext>,
+        context: StartContext,
     ) -> Result<(), Error> {
+        let StartContext {
+            prefer_underscore,
+            delimiters: run_context,
+            list,
+        } = context;
         let mut frame = Frame {
             tag: tag.clone(),
             prefix: String::new(),
@@ -914,36 +980,6 @@ impl Renderer {
             .any(|frame| matches!(frame.tag, Tag::Item));
         match tag {
             Tag::List(number) => {
-                let mut depth = 0;
-                // Only unwrapped inline content proves a list is tight. A list
-                // containing only blocks can still need blank block separators.
-                let mut tight = false;
-                let mut paragraphs = 0;
-                let mut blocks = 0;
-                let mut items = 0;
-                for item in body {
-                    match &item.event {
-                        Event::Start(tag) => {
-                            if depth == 0 && matches!(tag, Tag::Item) {
-                                items += 1;
-                            }
-                            if depth == 1 && is_block(tag.to_end()) {
-                                blocks += 1;
-                                if matches!(tag, Tag::Paragraph) {
-                                    paragraphs += 1;
-                                }
-                            }
-                            if depth == 1 && !is_block(tag.to_end()) {
-                                tight = true;
-                            }
-                            depth += 1;
-                        }
-                        Event::End(_) => depth -= 1,
-                        Event::Rule => {}
-                        _ if depth == 1 => tight = true,
-                        _ => {}
-                    }
-                }
                 let mut token = if number.is_some() {
                     options.ordered_list_token
                 } else {
@@ -978,9 +1014,10 @@ impl Renderer {
                 frame.content = Content::List {
                     number: *number,
                     token,
-                    tight: tight && paragraphs == 0,
+                    // Only unwrapped inline content proves a list is tight.
+                    tight: list.inline && list.paragraphs == 0,
                     wide: matches!(sibling, Some(Event::Start(Tag::CodeBlock(CodeBlockKind::Indented)))),
-                    placeholder: items == 1 && paragraphs == 1 && blocks == 1,
+                    placeholder: list.items == 1 && list.paragraphs == 1 && list.blocks == 1,
                 };
             }
             Tag::Item => {
