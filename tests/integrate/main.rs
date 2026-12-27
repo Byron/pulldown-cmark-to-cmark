@@ -1,5 +1,6 @@
 mod display;
 mod fmt;
+mod nesting;
 mod spec;
 mod state;
 

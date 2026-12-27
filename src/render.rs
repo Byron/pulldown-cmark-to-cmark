@@ -212,6 +212,7 @@ pub(crate) struct Renderer {
     at_start: bool,
     output: Output,
     frames: Vec<Frame>,
+    item_depth: usize,
     table_depth: usize,
     separator: usize,
     last: Last,
@@ -232,6 +233,7 @@ impl Renderer {
             at_start: true,
             output: Output::default(),
             frames: Vec::new(),
+            item_depth: 0,
             table_depth: 0,
             separator: 0,
             last: Last::Other,
@@ -769,8 +771,13 @@ impl Renderer {
         Ok(std::mem::take(&mut self.output.text))
     }
 
-    fn prefix(&mut self) {
-        self.output.prefix = self.frames.iter().map(|f| f.prefix.as_str()).collect();
+    fn immediately_nested_plain_quote(&self, tag: &Tag<'_>) -> bool {
+        // A new line between immediately nested quotes repeats every growing
+        // prefix even though the same quote markers fit on one line.
+        matches!(tag, Tag::BlockQuote(None))
+            && self.frames.last().is_some_and(|frame| {
+                matches!(frame.tag, Tag::BlockQuote(None)) && frame.start == self.output.text.len()
+            })
     }
 
     fn tight_boundary(&self) -> bool {
@@ -838,9 +845,9 @@ impl Renderer {
             if minimum < 2 && !matches!(event, Event::Start(Tag::Item)) {
                 if let Some(line) = self.quote_end.take() {
                     self.output.separate(1)?;
-                    self.output.prefix.clear();
+                    let prefix = std::mem::take(&mut self.output.prefix);
                     self.output.write_str(&line)?;
-                    self.prefix();
+                    self.output.prefix = prefix;
                     self.separator = 1;
                 }
             } else {
@@ -874,6 +881,9 @@ impl Renderer {
             self.open_html = false;
         }
         if !matches!(event, Event::SoftBreak | Event::HardBreak) {
+            if matches!(event, Event::Start(tag) if self.immediately_nested_plain_quote(tag)) {
+                self.separator = 0;
+            }
             self.output.separate(std::mem::take(&mut self.separator))?;
         }
         Ok(())
@@ -1032,7 +1042,8 @@ impl Renderer {
                 frame.content = Content::Heading { setext };
             }
             Tag::BlockQuote(kind) => {
-                if self.output.newlines == 0 && !at_item_start {
+                let compact = self.immediately_nested_plain_quote(tag);
+                if self.output.newlines == 0 && !at_item_start && !compact {
                     self.output.newline()?;
                 }
                 let first = match kind {
@@ -1046,7 +1057,7 @@ impl Renderer {
                 self.output
                     .write_str(if at_item_start { first.trim_start() } else { first })?;
                 frame.prefix = " > ".into();
-                self.separator = usize::from(!at_item_start || kind.is_some());
+                self.separator = usize::from(!compact && (!at_item_start || kind.is_some()));
             }
             Tag::CodeBlock(CodeBlockKind::Indented) => {
                 if at_item_start {
@@ -1314,11 +1325,11 @@ impl Renderer {
         if matches!(tag, Tag::Emphasis | Tag::Strong) {
             frame.opening_run = self.output.marker.map(|_| self.output.marker_runs.len() - 1);
         }
-        let changes_prefix = !frame.prefix.is_empty();
-        self.frames.push(frame);
-        if changes_prefix {
-            self.prefix();
+        self.output.prefix.push_str(&frame.prefix);
+        if matches!(tag, Tag::Item) {
+            self.item_depth += 1;
         }
+        self.frames.push(frame);
         Ok(())
     }
 
@@ -1327,8 +1338,11 @@ impl Renderer {
         if frame.tag.to_end() != end {
             return Err(Error::UnexpectedEvent);
         }
-        if !frame.prefix.is_empty() {
-            self.prefix();
+        self.output
+            .prefix
+            .truncate(self.output.prefix.len() - frame.prefix.len());
+        if matches!(frame.tag, Tag::Item) {
+            self.item_depth -= 1;
         }
         if is_block(end) {
             self.last = Last::BlockEnd(end);
@@ -1394,11 +1408,7 @@ impl Renderer {
             }
             Tag::BlockQuote(_) => {
                 self.separator = options.newlines_after_blockquote.max(2);
-                self.quote_end = self
-                    .frames
-                    .iter()
-                    .any(|f| matches!(f.tag, Tag::Item))
-                    .then(|| format!("{} >", self.output.prefix));
+                self.quote_end = (self.item_depth > 0).then(|| format!("{} >", self.output.prefix));
             }
             Tag::Item => {
                 self.separator = self.separator.max(options.newlines_after_rest.max(1));
@@ -1408,7 +1418,7 @@ impl Renderer {
                     Last::ListEnd(tail) => tail,
                     _ => ItemTail::Block,
                 });
-                if !self.frames.iter().any(|f| matches!(f.tag, Tag::Item)) {
+                if self.item_depth == 0 {
                     self.quote_end = None;
                 }
             }
@@ -1541,9 +1551,9 @@ impl Renderer {
                 // Open raw HTML exits by dedentation; an empty quote line adds HTML.
                 if let Some(line) = self.quote_end.take().filter(|_| !self.open_html) {
                     self.output.separate(1)?;
-                    self.output.prefix.clear();
+                    let prefix = std::mem::take(&mut self.output.prefix);
                     self.output.write_str(&line)?;
-                    self.prefix();
+                    self.output.prefix = prefix;
                 }
                 if !self.raw_eof {
                     self.output.separate(1)?;
