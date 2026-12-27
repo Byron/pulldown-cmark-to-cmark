@@ -206,12 +206,47 @@ struct DelimiterContext {
     starts_with_punctuation: bool,
 }
 
+#[derive(Clone, Copy, Default)]
+struct ListShape {
+    inline: bool,
+    // Only zero, one, and more than one affect the resulting list layout.
+    paragraphs: u8,
+    blocks: u8,
+    items: u8,
+}
+
+impl ListShape {
+    fn child(&mut self, event: &Event<'_>) {
+        match event {
+            Event::Start(tag) => {
+                if is_block(tag.to_end()) {
+                    self.blocks = self.blocks.saturating_add(1);
+                    if matches!(tag, Tag::Paragraph) {
+                        self.paragraphs = self.paragraphs.saturating_add(1);
+                    }
+                } else {
+                    self.inline = true;
+                }
+            }
+            Event::End(_) | Event::Rule => {}
+            _ => self.inline = true,
+        }
+    }
+}
+
+struct StartContext {
+    prefer_underscore: bool,
+    delimiters: Option<DelimiterContext>,
+    list: ListShape,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Renderer {
     parser_options: ParserOptions,
     at_start: bool,
     output: Output,
     frames: Vec<Frame>,
+    item_depth: usize,
     table_depth: usize,
     separator: usize,
     last: Last,
@@ -232,6 +267,7 @@ impl Renderer {
             at_start: true,
             output: Output::default(),
             frames: Vec::new(),
+            item_depth: 0,
             table_depth: 0,
             separator: 0,
             last: Last::Other,
@@ -468,11 +504,29 @@ impl Renderer {
             Vec::new()
         };
         let mut prefer_underscore = vec![false; events.len()];
-        let mut open = Vec::new();
+        let mut lists = Vec::<ListShape>::new();
+        let mut open = Vec::<usize>::new();
         let mut emphasis = Vec::new();
         for (i, event) in events.iter().enumerate() {
+            // A list only uses facts about its immediate children and their
+            // children. Count those once, without rescanning nested lists.
+            if let Some(&list) = open.len().checked_sub(2).and_then(|parent| open.get(parent)) {
+                if matches!(events[list].event, Event::Start(Tag::List(_))) {
+                    lists[list].child(&event.event);
+                }
+            }
             match &event.event {
                 Event::Start(tag) => {
+                    if matches!(tag, Tag::List(_)) && lists.is_empty() {
+                        lists.resize(events.len(), ListShape::default());
+                    }
+                    if matches!(tag, Tag::Item) {
+                        if let Some(&list) = open.last() {
+                            if matches!(events[list].event, Event::Start(Tag::List(_))) {
+                                lists[list].items = lists[list].items.saturating_add(1);
+                            }
+                        }
+                    }
                     open.push(i);
                     if matches!(tag, Tag::Emphasis) || (run_delimiters && matches!(tag, Tag::Strong)) {
                         emphasis.push(i);
@@ -565,7 +619,17 @@ impl Renderer {
                             .after
                             .is_some_and(|c| !c.is_whitespace() && underscore_boundary(Some(c))),
                     });
-                    self.start(tag, body, sibling, options, prefer_underscore[i], run_context)?;
+                    self.start(
+                        tag,
+                        body,
+                        sibling,
+                        options,
+                        StartContext {
+                            prefer_underscore: prefer_underscore[i],
+                            delimiters: run_context,
+                            list: lists.get(i).copied().unwrap_or_default(),
+                        },
+                    )?;
                     if let Tag::Link {
                         link_type: LinkType::Collapsed | LinkType::Shortcut,
                         id,
@@ -769,8 +833,13 @@ impl Renderer {
         Ok(std::mem::take(&mut self.output.text))
     }
 
-    fn prefix(&mut self) {
-        self.output.prefix = self.frames.iter().map(|f| f.prefix.as_str()).collect();
+    fn immediately_nested_plain_quote(&self, tag: &Tag<'_>) -> bool {
+        // A new line between immediately nested quotes repeats every growing
+        // prefix even though the same quote markers fit on one line.
+        matches!(tag, Tag::BlockQuote(None))
+            && self.frames.last().is_some_and(|frame| {
+                matches!(frame.tag, Tag::BlockQuote(None)) && frame.start == self.output.text.len()
+            })
     }
 
     fn tight_boundary(&self) -> bool {
@@ -838,9 +907,9 @@ impl Renderer {
             if minimum < 2 && !matches!(event, Event::Start(Tag::Item)) {
                 if let Some(line) = self.quote_end.take() {
                     self.output.separate(1)?;
-                    self.output.prefix.clear();
+                    let prefix = std::mem::take(&mut self.output.prefix);
                     self.output.write_str(&line)?;
-                    self.prefix();
+                    self.output.prefix = prefix;
                     self.separator = 1;
                 }
             } else {
@@ -874,6 +943,9 @@ impl Renderer {
             self.open_html = false;
         }
         if !matches!(event, Event::SoftBreak | Event::HardBreak) {
+            if matches!(event, Event::Start(tag) if self.immediately_nested_plain_quote(tag)) {
+                self.separator = 0;
+            }
             self.output.separate(std::mem::take(&mut self.separator))?;
         }
         Ok(())
@@ -885,9 +957,13 @@ impl Renderer {
         body: &[BufferedEvent],
         sibling: Option<&Event<'_>>,
         options: &Options<'_>,
-        prefer_underscore: bool,
-        run_context: Option<DelimiterContext>,
+        context: StartContext,
     ) -> Result<(), Error> {
+        let StartContext {
+            prefer_underscore,
+            delimiters: run_context,
+            list,
+        } = context;
         let mut frame = Frame {
             tag: tag.clone(),
             prefix: String::new(),
@@ -904,36 +980,6 @@ impl Renderer {
             .any(|frame| matches!(frame.tag, Tag::Item));
         match tag {
             Tag::List(number) => {
-                let mut depth = 0;
-                // Only unwrapped inline content proves a list is tight. A list
-                // containing only blocks can still need blank block separators.
-                let mut tight = false;
-                let mut paragraphs = 0;
-                let mut blocks = 0;
-                let mut items = 0;
-                for item in body {
-                    match &item.event {
-                        Event::Start(tag) => {
-                            if depth == 0 && matches!(tag, Tag::Item) {
-                                items += 1;
-                            }
-                            if depth == 1 && is_block(tag.to_end()) {
-                                blocks += 1;
-                                if matches!(tag, Tag::Paragraph) {
-                                    paragraphs += 1;
-                                }
-                            }
-                            if depth == 1 && !is_block(tag.to_end()) {
-                                tight = true;
-                            }
-                            depth += 1;
-                        }
-                        Event::End(_) => depth -= 1,
-                        Event::Rule => {}
-                        _ if depth == 1 => tight = true,
-                        _ => {}
-                    }
-                }
                 let mut token = if number.is_some() {
                     options.ordered_list_token
                 } else {
@@ -968,9 +1014,10 @@ impl Renderer {
                 frame.content = Content::List {
                     number: *number,
                     token,
-                    tight: tight && paragraphs == 0,
+                    // Only unwrapped inline content proves a list is tight.
+                    tight: list.inline && list.paragraphs == 0,
                     wide: matches!(sibling, Some(Event::Start(Tag::CodeBlock(CodeBlockKind::Indented)))),
-                    placeholder: items == 1 && paragraphs == 1 && blocks == 1,
+                    placeholder: list.items == 1 && list.paragraphs == 1 && list.blocks == 1,
                 };
             }
             Tag::Item => {
@@ -1032,7 +1079,8 @@ impl Renderer {
                 frame.content = Content::Heading { setext };
             }
             Tag::BlockQuote(kind) => {
-                if self.output.newlines == 0 && !at_item_start {
+                let compact = self.immediately_nested_plain_quote(tag);
+                if self.output.newlines == 0 && !at_item_start && !compact {
                     self.output.newline()?;
                 }
                 let first = match kind {
@@ -1046,7 +1094,7 @@ impl Renderer {
                 self.output
                     .write_str(if at_item_start { first.trim_start() } else { first })?;
                 frame.prefix = " > ".into();
-                self.separator = usize::from(!at_item_start || kind.is_some());
+                self.separator = usize::from(!compact && (!at_item_start || kind.is_some()));
             }
             Tag::CodeBlock(CodeBlockKind::Indented) => {
                 if at_item_start {
@@ -1314,11 +1362,11 @@ impl Renderer {
         if matches!(tag, Tag::Emphasis | Tag::Strong) {
             frame.opening_run = self.output.marker.map(|_| self.output.marker_runs.len() - 1);
         }
-        let changes_prefix = !frame.prefix.is_empty();
-        self.frames.push(frame);
-        if changes_prefix {
-            self.prefix();
+        self.output.prefix.push_str(&frame.prefix);
+        if matches!(tag, Tag::Item) {
+            self.item_depth += 1;
         }
+        self.frames.push(frame);
         Ok(())
     }
 
@@ -1327,8 +1375,11 @@ impl Renderer {
         if frame.tag.to_end() != end {
             return Err(Error::UnexpectedEvent);
         }
-        if !frame.prefix.is_empty() {
-            self.prefix();
+        self.output
+            .prefix
+            .truncate(self.output.prefix.len() - frame.prefix.len());
+        if matches!(frame.tag, Tag::Item) {
+            self.item_depth -= 1;
         }
         if is_block(end) {
             self.last = Last::BlockEnd(end);
@@ -1394,11 +1445,7 @@ impl Renderer {
             }
             Tag::BlockQuote(_) => {
                 self.separator = options.newlines_after_blockquote.max(2);
-                self.quote_end = self
-                    .frames
-                    .iter()
-                    .any(|f| matches!(f.tag, Tag::Item))
-                    .then(|| format!("{} >", self.output.prefix));
+                self.quote_end = (self.item_depth > 0).then(|| format!("{} >", self.output.prefix));
             }
             Tag::Item => {
                 self.separator = self.separator.max(options.newlines_after_rest.max(1));
@@ -1408,7 +1455,7 @@ impl Renderer {
                     Last::ListEnd(tail) => tail,
                     _ => ItemTail::Block,
                 });
-                if !self.frames.iter().any(|f| matches!(f.tag, Tag::Item)) {
+                if self.item_depth == 0 {
                     self.quote_end = None;
                 }
             }
@@ -1541,9 +1588,9 @@ impl Renderer {
                 // Open raw HTML exits by dedentation; an empty quote line adds HTML.
                 if let Some(line) = self.quote_end.take().filter(|_| !self.open_html) {
                     self.output.separate(1)?;
-                    self.output.prefix.clear();
+                    let prefix = std::mem::take(&mut self.output.prefix);
                     self.output.write_str(&line)?;
-                    self.prefix();
+                    self.output.prefix = prefix;
                 }
                 if !self.raw_eof {
                     self.output.separate(1)?;

@@ -485,7 +485,7 @@ mod blockquote {
 
         assert_events_eq_both(s);
 
-        assert_eq!(fmts_both(s), "\n > \n >  > \n >  > foo\n >  > bar\n >  > baz",);
+        assert_eq!(fmts_both(s), "\n >  > foo\n >  > bar\n >  > baz",);
     }
 
     #[test]
