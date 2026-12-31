@@ -1,4 +1,8 @@
-use crate::{state::BufferedEvent, text_modifications::*, Error, Options};
+use crate::{
+    state::{BufferedEvent, TableStyle},
+    text_modifications::*,
+    Error, Options,
+};
 use pulldown_cmark::{
     Alignment, BlockQuoteKind, CodeBlockKind, CowStr, Event, LinkType, MetadataBlockKind, Options as ParserOptions,
     Parser, Tag, TagEnd,
@@ -7,8 +11,10 @@ use std::{
     borrow::Cow,
     collections::HashSet,
     fmt::{self, Write},
+    ops::Range,
 };
 use unicase::UniCase;
+use unicode_width::UnicodeWidthStr;
 
 /// Prefixes are written only when their line is written. Closing a container can
 /// therefore change the prefix after an HTML/code newline without adding a line.
@@ -112,10 +118,17 @@ enum Content {
     },
     Table {
         headers: Vec<String>,
+        rows: Option<(TableStyle, Vec<TableRow>)>,
     },
     Cell {
         text: String,
     },
+}
+
+#[derive(Clone, Debug, Default)]
+struct TableRow {
+    cells: Vec<Range<usize>>,
+    delimiter: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -565,7 +578,7 @@ impl Renderer {
                             .after
                             .is_some_and(|c| !c.is_whitespace() && underscore_boundary(Some(c))),
                     });
-                    self.start(tag, body, sibling, options, prefer_underscore[i], run_context)?;
+                    self.start(&events[i], body, sibling, options, prefer_underscore[i], run_context)?;
                     if let Tag::Link {
                         link_type: LinkType::Collapsed | LinkType::Shortcut,
                         id,
@@ -605,6 +618,7 @@ impl Renderer {
                     while let Some(BufferedEvent {
                         event: Event::Text(part),
                         source: spelling,
+                        ..
                     }) = events.get(i + 1)
                     {
                         text.to_mut().push_str(part);
@@ -881,13 +895,16 @@ impl Renderer {
 
     fn start(
         &mut self,
-        tag: &Tag<'static>,
+        event: &BufferedEvent,
         body: &[BufferedEvent],
         sibling: Option<&Event<'_>>,
         options: &Options<'_>,
         prefer_underscore: bool,
         run_context: Option<DelimiterContext>,
     ) -> Result<(), Error> {
+        let Event::Start(tag) = &event.event else {
+            return Err(Error::UnexpectedEvent);
+        };
         let mut frame = Frame {
             tag: tag.clone(),
             prefix: String::new(),
@@ -1271,9 +1288,22 @@ impl Renderer {
             }
             Tag::Table(_) => {
                 self.table_depth += 1;
-                frame.content = Content::Table { headers: Vec::new() };
+                frame.content = Content::Table {
+                    headers: Vec::new(),
+                    rows: event.table_style.map(|style| (style, Vec::new())),
+                };
             }
-            Tag::TableHead | Tag::TableRow => {}
+            Tag::TableHead | Tag::TableRow => {
+                if let Some(Frame {
+                    content: Content::Table {
+                        rows: Some((_, rows)), ..
+                    },
+                    ..
+                }) = self.frames.last_mut()
+                {
+                    rows.push(TableRow::default());
+                }
+            }
             Tag::TableCell => {
                 self.output.write_char('|')?;
                 frame.content = Content::Cell { text: String::new() };
@@ -1479,7 +1509,14 @@ impl Renderer {
                 self.last = Last::Inline;
             }
             Tag::FootnoteDefinition(_) => {}
-            Tag::Table(_) => {
+            Tag::Table(alignments) => {
+                if let Content::Table {
+                    rows: Some((style, rows)),
+                    ..
+                } = &frame.content
+                {
+                    Self::align_table(&mut self.output.text, &alignments, *style, rows);
+                }
                 self.table_depth -= 1;
                 self.separator = options.newlines_after_table.max(2);
             }
@@ -1487,14 +1524,21 @@ impl Renderer {
                 let Content::Cell { text } = frame.content else {
                     return Err(Error::UnexpectedEvent);
                 };
+                let in_row = matches!(
+                    self.frames.last().map(|frame| &frame.tag),
+                    Some(Tag::TableHead | Tag::TableRow)
+                );
                 let Some(Frame {
-                    content: Content::Table { headers },
+                    content: Content::Table { headers, rows },
                     ..
                 }) = self.frames.iter_mut().rev().find(|f| matches!(f.tag, Tag::Table(_)))
                 else {
                     return Err(Error::UnexpectedEvent);
                 };
                 headers.push(text);
+                if let Some(row) = rows.as_mut().and_then(|(_, rows)| rows.last_mut()).filter(|_| in_row) {
+                    row.cells.push(frame.start..self.output.text.len());
+                }
             }
             Tag::TableRow | Tag::TableHead => {
                 self.output.write_char('|')?;
@@ -1502,20 +1546,29 @@ impl Renderer {
                     self.output.newline()?;
                     let Some(Frame {
                         tag: Tag::Table(alignments),
-                        content: Content::Table { headers },
+                        content: Content::Table { headers, rows },
                         ..
-                    }) = self.frames.last()
+                    }) = self.frames.last_mut()
                     else {
                         return Err(Error::UnexpectedEvent);
                     };
-                    for (alignment, header) in alignments.iter().zip(headers) {
+                    let mut delimiter = TableRow {
+                        delimiter: true,
+                        ..Default::default()
+                    };
+                    for (alignment, header) in alignments.iter().zip(headers.iter()) {
                         self.output.write_char('|')?;
+                        let start = self.output.text.len();
                         let minimum = match alignment {
                             Alignment::None => 1,
                             Alignment::Center => 3,
                             _ => 2,
                         };
-                        let width = header.chars().count().max(minimum);
+                        let width = if rows.is_some() {
+                            minimum
+                        } else {
+                            header.chars().count().max(minimum)
+                        };
                         for col in 0..width {
                             self.output.write_char(
                                 if col == 0 && matches!(alignment, Alignment::Left | Alignment::Center)
@@ -1527,6 +1580,10 @@ impl Renderer {
                                 },
                             )?;
                         }
+                        delimiter.cells.push(start..self.output.text.len());
+                    }
+                    if let Some((_, rows)) = rows {
+                        rows.push(delimiter);
                     }
                     self.output.write_char('|')?;
                 }
@@ -1558,6 +1615,51 @@ impl Renderer {
             }
         }
         Ok(())
+    }
+
+    fn align_table(output: &mut String, alignments: &[Alignment], style: TableStyle, rows: &[TableRow]) {
+        let Some(table_start) = rows.iter().flat_map(|row| &row.cells).next().map(|cell| cell.start) else {
+            return;
+        };
+        let padded = matches!(style, TableStyle::Padded);
+        let mut widths = vec![if padded { 3 } else { 1 }; rows.iter().map(|row| row.cells.len()).max().unwrap_or(0)];
+        for row in rows {
+            for (width, cell) in widths.iter_mut().zip(&row.cells) {
+                *width = output[cell.clone()].width().max(*width);
+            }
+        }
+        let mut aligned = String::new();
+        let mut copied = table_start;
+        for row in rows {
+            for (column, cell) in row.cells.iter().enumerate() {
+                let text = &output[cell.clone()];
+                let padding = widths[column] - text.width();
+                aligned.push_str(&output[copied..cell.start]);
+                if padded {
+                    aligned.push(' ');
+                }
+                if row.delimiter {
+                    aligned.push_str(&text[..1]);
+                    aligned.extend(std::iter::repeat('-').take(padding));
+                    aligned.push_str(&text[1..]);
+                } else {
+                    let before = match alignments.get(column) {
+                        Some(Alignment::Right) => padding,
+                        Some(Alignment::Center) => padding / 2,
+                        _ => 0,
+                    };
+                    aligned.extend(std::iter::repeat(' ').take(before));
+                    aligned.push_str(text);
+                    aligned.extend(std::iter::repeat(' ').take(padding - before));
+                }
+                if padded {
+                    aligned.push(' ');
+                }
+                copied = cell.end;
+            }
+        }
+        aligned.push_str(&output[copied..]);
+        output.replace_range(table_start.., &aligned);
     }
 
     fn raw_text(&self) -> bool {

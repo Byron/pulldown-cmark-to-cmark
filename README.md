@@ -40,6 +40,11 @@ use `cmark_with_source_range(events_and_ranges, source, writer, parser_options)`
 or append `options` for `cmark_with_source_range_and_options`. Pass
 `pulldown_cmark::Options::empty()` for `Parser::new` input.
 
+When a table's source range contains cell padding or already has aligned
+columns, its columns are aligned using the display widths of the rendered
+cells. Padding is normalized and column widths expand to fit edited cells.
+Tables without source ranges retain the ordinary compact output.
+
 For incremental output, create one state and call its methods with the same
 logical `std::fmt::Write` output stream:
 
