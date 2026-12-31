@@ -161,6 +161,66 @@ fn source_input_can_be_dropped_and_mixed_with_ordinary_events() {
 }
 
 #[test]
+fn edited_table_cells_expand_source_padding_incrementally() {
+    let input = "| A   | B   |\n| --- | --- |\n| x   | y   |";
+    let parser_options = pulldown_cmark::Options::ENABLE_TABLES;
+    let mut state = State::new(parser_options, Options::default());
+    let mut output = String::new();
+    for (event, range) in Parser::new_ext(input, parser_options).into_offset_iter() {
+        let event = match event {
+            Event::Text(text) if text.as_ref() == "x" => Event::Text("much longer".into()),
+            event => event,
+        };
+        state
+            .process_with_source_range([(event, Some(range))], input, &mut output)
+            .unwrap();
+    }
+    state.finish(&mut output).unwrap();
+    assert_eq!(
+        output,
+        "| A           | B   |\n| ----------- | --- |\n| much longer | y   |"
+    );
+    let expected = "| A | B |\n| --- | --- |\n| much longer | y |";
+    assert_eq!(
+        TextMergeStream::new(Parser::new_ext(&output, parser_options)).collect::<Vec<_>>(),
+        TextMergeStream::new(Parser::new_ext(expected, parser_options)).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn editing_an_aligned_compact_table_preserves_alignment() {
+    let input = "|A|B|\n|-|-|\n|x|y|";
+    let parser_options = pulldown_cmark::Options::ENABLE_TABLES;
+    let events = Parser::new_ext(input, parser_options)
+        .into_offset_iter()
+        .map(|(event, range)| {
+            let event = match event {
+                Event::Text(text) if text.as_ref() == "x" => Event::Text("long".into()),
+                event => event,
+            };
+            (event, Some(range))
+        });
+    let mut output = String::new();
+    cmark_with_source_range(events, input, &mut output, parser_options).unwrap();
+    assert_eq!(output, "|A   |B|\n|----|-|\n|long|y|");
+}
+
+#[test]
+fn missing_table_range_keeps_compact_output() {
+    let input = "| A   | B   |\n| --- | --- |\n| x   | y   |";
+    let parser_options = pulldown_cmark::Options::ENABLE_TABLES;
+    let events = Parser::new_ext(input, parser_options)
+        .into_offset_iter()
+        .map(|(event, range)| {
+            let range = (!matches!(event, Event::Start(Tag::Table(_)))).then_some(range);
+            (event, range)
+        });
+    let mut output = String::new();
+    cmark_with_source_range(events, input, &mut output, parser_options).unwrap();
+    assert_eq!(output, "|A|B|\n|-|-|\n|x|y|");
+}
+
+#[test]
 fn edited_shortcut_labels_keep_the_edit_and_reference_target() {
     for input in ["[old]\n\n[old]: /url", "![old][]\n\n[old]: /url"] {
         let events: Vec<_> = Parser::new(input)

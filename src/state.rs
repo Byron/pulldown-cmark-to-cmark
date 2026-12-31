@@ -1,6 +1,7 @@
 use super::{Borrow, Error, Event, Options, Range, Renderer, TagEnd};
 use pulldown_cmark::{CowStr, Options as ParserOptions};
 use std::fmt;
+use unicode_width::UnicodeWidthStr;
 
 /// Input accepted and output written by a successful serializer call.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -22,6 +23,63 @@ enum Status {
 pub(crate) struct BufferedEvent {
     pub event: Event<'static>,
     pub source: Option<CowStr<'static>>,
+    pub table_style: Option<TableStyle>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum TableStyle {
+    Padded,
+    Compact,
+}
+
+fn container_prefix_only(prefix: &str) -> bool {
+    prefix.split_whitespace().all(|part| {
+        part.chars().all(|c| c == '>')
+            || matches!(part, "-" | "+" | "*")
+            || part
+                .strip_suffix('.')
+                .or_else(|| part.strip_suffix(')'))
+                .is_some_and(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
+    })
+}
+
+fn table_style(source: &str) -> Option<TableStyle> {
+    let mut previous_positions = None;
+    let mut aligned = true;
+    let mut line_count = 0;
+    for line in source.lines() {
+        let bytes = line.as_bytes();
+        let mut positions = Vec::new();
+        let mut backslashes = 0;
+        let mut measured = 0;
+        let mut width = 0;
+        for (i, &byte) in bytes.iter().enumerate() {
+            if byte == b'|' && backslashes % 2 == 0 {
+                let before = i > 0
+                    && matches!(bytes[i - 1], b' ' | b'\t')
+                    && (!positions.is_empty() || !container_prefix_only(&line[..i]));
+                let after = matches!(bytes.get(i + 1), Some(b' ' | b'\t')) && !line[i + 1..].trim().is_empty();
+                if before || after {
+                    return Some(TableStyle::Padded);
+                }
+                width += line[measured..i].width();
+                positions.push(width);
+                width += 1;
+                measured = i + 1;
+            }
+            backslashes = if byte == b'\\' { backslashes + 1 } else { 0 };
+        }
+        if positions.is_empty()
+            || previous_positions
+                .as_ref()
+                .is_some_and(|previous| *previous != positions)
+        {
+            aligned = false;
+        }
+        previous_positions = Some(positions);
+        line_count += 1;
+    }
+    (aligned && line_count >= 2).then_some(TableStyle::Compact)
 }
 
 /// An incremental Markdown serializer that owns its configuration and retained input.
@@ -96,9 +154,10 @@ impl State {
     /// Accept events with optional byte ranges into `source`.
     ///
     /// Original text spelling is retained where it safely represents the supplied
-    /// events. Edited text and missing ranges use the ordinary renderer. Ranges
-    /// must be in bounds and on UTF-8 character boundaries. The source and events
-    /// need not outlive this call.
+    /// events. Padded or already aligned source tables are aligned to their
+    /// rendered column widths. Edited text and missing text ranges use ordinary
+    /// text spelling. Ranges must be in bounds and on UTF-8 character boundaries.
+    /// The source and events need not outlive this call.
     ///
     /// ```
     /// use pulldown_cmark::Parser;
@@ -139,10 +198,14 @@ impl State {
             let mut progress = Progress::default();
             for (event, range) in events {
                 let event = event.borrow();
+                let mut style = None;
                 let original = match (source, range) {
                     (Some(source), Some(range)) => {
                         let mut start = range.start;
                         source.get(range.clone()).ok_or(Error::InvalidSourceRange)?;
+                        if matches!(event, Event::Start(pulldown_cmark::Tag::Table(_))) {
+                            style = table_style(&source[range.clone()]);
+                        }
                         if matches!(event, Event::Text(_))
                             && start > self.last_source_end
                             && source.as_bytes().get(start - 1) == Some(&b'\\')
@@ -171,6 +234,7 @@ impl State {
                 self.pending.push(BufferedEvent {
                     event: event.clone().into_static(),
                     source: original,
+                    table_style: style,
                 });
                 progress.events_consumed += 1;
             }

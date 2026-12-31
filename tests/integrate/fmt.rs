@@ -663,6 +663,59 @@ mod table {
     use super::{assert_events_eq_both, fmte};
 
     #[test]
+    fn padded_source_tables_use_rendered_display_widths() {
+        let input = "| Name | 値 |\n| :--- | --: |\n| a | 世界 |\n| **bold** | x |";
+        let output = super::source_range::fmts(input);
+        assert_eq!(
+            output,
+            "| Name     |   値 |\n| :------- | ---: |\n| a        | 世界 |\n| **bold** |    x |"
+        );
+        assert_eq!(super::source_range::fmts(&output), output);
+        super::source_range::assert_events_eq(input);
+        assert_eq!(super::fmts(input), "|Name|値|\n|:---|-:|\n|a|世界|\n|**bold**|x|");
+    }
+
+    #[test]
+    fn compact_and_padded_tables_are_independent() {
+        let input = "|a|b|\n|-|-|\n|x|long|\n\n| A | B |\n| - | - |\n| x | longer |";
+        assert_eq!(
+            super::source_range::fmts(input),
+            "|a|b|\n|-|-|\n|x|long|\n\n| A   | B      |\n| --- | ------ |\n| x   | longer |"
+        );
+        super::source_range::assert_events_eq(input);
+    }
+
+    #[test]
+    fn padded_tables_with_escaped_pipes_in_containers_round_trip() {
+        let input = "> | Head | Data |\n> | :---: | ---: |\n> | `a\\|b` | x |\n> | 中 | **long** |";
+        let output = super::source_range::fmts(input);
+        assert!(output.contains("| `a\\|b` |        x |"), "{:?}", output);
+        assert!(output.contains("|   中   | **long** |"), "{:?}", output);
+        assert_eq!(super::source_range::fmts(&output), output);
+        super::source_range::assert_events_eq(input);
+    }
+
+    #[test]
+    fn padded_tables_without_outer_pipes_and_in_lists_round_trip() {
+        let input = "- A | B\n  --|--\n  x | longer";
+        let output = super::source_range::fmts(input);
+        assert!(output.contains("| A   | B      |"), "{:?}", output);
+        assert!(output.contains("| x   | longer |"), "{:?}", output);
+        assert_eq!(super::source_range::fmts(&output), output);
+        super::source_range::assert_events_eq(input);
+    }
+
+    #[test]
+    fn first_cell_padding_is_detected_after_punctuation() {
+        let input = "A- |b\n---|-\nx|z";
+        assert_eq!(
+            super::source_range::fmts(input),
+            "| A-  | b   |\n| --- | --- |\n| x   | z   |"
+        );
+        super::source_range::assert_events_eq(input);
+    }
+
+    #[test]
     fn pipes_in_inline_destinations_and_titles_do_not_split_cells() {
         assert_events_eq_both(indoc!(
             r#"
