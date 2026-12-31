@@ -737,6 +737,179 @@ mod table {
         assert_eq!(output, "|a|b|\n|-|-|\n|x|0.05|\n|y|-|\n|z|1. one<br>2. two|");
     }
 
+    /// Format with aligned tables, checking that this preserves the events and is stable.
+    fn aligned(markdown: &str) -> String {
+        let options = super::CmarkToCmarkOptions {
+            align_tables: true,
+            ..Default::default()
+        };
+        let events = |markdown| {
+            super::TextMergeStream::new(super::Parser::new_ext(
+                markdown,
+                pulldown_cmark_to_cmark::SUPPORTED_PARSER_OPTIONS,
+            ))
+            .collect::<Vec<_>>()
+        };
+        let output = super::fmts_with_options(markdown, options.clone());
+        assert_eq!(events(markdown), events(&output), "{output}");
+        assert_eq!(super::fmts_with_options(&output, options), output);
+        output
+    }
+
+    #[test]
+    fn issue_105_columns_line_up() {
+        assert_eq!(
+            aligned(indoc!(
+                "
+                |Here is a header|Another header|
+                |:---------------|:-------------|
+                |foo|bar|
+                |quux|baz|
+                |something really long||"
+            )),
+            indoc!(
+                "
+                | Here is a header      | Another header |
+                | :-------------------- | :------------- |
+                | foo                   | bar            |
+                | quux                  | baz            |
+                | something really long |                |"
+            )
+        );
+    }
+
+    #[test]
+    fn aligned_cells_follow_the_column_alignment() {
+        assert_eq!(
+            aligned("|none|left|center|right|\n|-|:-|:-:|-:|\n|a|b|c|d|\n|long cell|long cell|long cell|long cell|"),
+            indoc!(
+                "
+                | none      | left      |  center   |     right |
+                | --------- | :-------- | :-------: | --------: |
+                | a         | b         |     c     |         d |
+                | long cell | long cell | long cell | long cell |"
+            )
+        );
+    }
+
+    #[test]
+    fn aligned_columns_have_a_minimum_width() {
+        assert_eq!(
+            aligned("|a||c|d|\n|-|:-|:-:|-:|\n||||"),
+            indoc!(
+                "
+                | a   |     |  c  |   d |
+                | --- | :-- | :-: | --: |
+                |     |     |     |     |"
+            )
+        );
+    }
+
+    #[test]
+    fn aligned_columns_use_the_displayed_width() {
+        assert_eq!(
+            aligned("|语言|note|\n|-|-|\n|Rust|新年快乐|\n|cafe\u{301}|✓|\n|👩‍🔬|a|"),
+            indoc!(
+                "
+                | 语言 | note     |
+                | ---- | -------- |
+                | Rust | 新年快乐 |
+                | cafe\u{301} | ✓        |
+                | 👩‍🔬   | a        |"
+            )
+        );
+    }
+
+    #[test]
+    fn aligned_columns_measure_markup_and_escapes() {
+        assert_eq!(
+            aligned("|*a*|b|\n|-|-|\n|`x\\|y`|[l](/u)|\n|\\||**bold** text|"),
+            indoc!(
+                r"
+                | *a*    | b             |
+                | ------ | ------------- |
+                | `x\|y` | [l](/u)       |
+                | \|     | **bold** text |"
+            )
+        );
+    }
+
+    #[test]
+    fn aligned_tables_keep_container_prefixes() {
+        assert_eq!(
+            aligned("> |a|b|\n> |-|-|\n> |long cell|c|"),
+            "\n > \n > | a         | b   |\n > | --------- | --- |\n > | long cell | c   |"
+        );
+        assert_eq!(
+            aligned("1. item\n\n   |a|b|\n   |-|-|\n   |c|long cell|"),
+            "1. item\n   \n   | a   | b         |\n   | --- | --------- |\n   | c   | long cell |"
+        );
+    }
+
+    #[test]
+    fn aligned_tables_accept_edited_events() {
+        use super::{Event, Tag, TagEnd};
+
+        // Filters can drop the header or change the number of cells in a row.
+        fn row<'a>(cells: &[&'a str], tag: Tag<'a>) -> Vec<Event<'a>> {
+            let end = Event::End(tag.to_end());
+            let mut events = vec![Event::Start(tag)];
+            for &cell in cells {
+                events.extend([
+                    Event::Start(Tag::TableCell),
+                    Event::Text(cell.into()),
+                    Event::End(TagEnd::TableCell),
+                ]);
+            }
+            events.push(end);
+            events
+        }
+        let format = |rows: Vec<Vec<Event<'_>>>| {
+            let mut events = vec![Event::Start(Tag::Table(vec![pulldown_cmark::Alignment::Right]))];
+            events.extend(rows.into_iter().flatten());
+            events.push(Event::End(TagEnd::Table));
+            let mut output = String::new();
+            super::cmark_with_options(
+                &events,
+                &mut output,
+                pulldown_cmark_to_cmark::SUPPORTED_PARSER_OPTIONS,
+                super::CmarkToCmarkOptions {
+                    align_tables: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            output
+        };
+
+        assert_eq!(
+            format(vec![
+                row(&["语言"], Tag::TableRow),
+                row(&["中"], Tag::TableRow),
+                row(&[""], Tag::TableRow),
+            ]),
+            "| 语言 |\n|   中 |\n|      |"
+        );
+        assert_eq!(
+            format(vec![
+                row(&["a"], Tag::TableHead),
+                row(&["1", "extra"], Tag::TableRow),
+                row(&["long"], Tag::TableRow),
+            ]),
+            "|    a |\n| ---: |\n|    1 | extra |\n| long |"
+        );
+        // A cell outside of any row does not become part of the delimiter row.
+        for stray in ["语", ""] {
+            let mut cell = row(&[stray], Tag::TableRow);
+            cell.pop();
+            cell.remove(0);
+            assert_eq!(
+                format(vec![row(&["a"], Tag::TableHead), cell]),
+                format!("|   a |\n| --: |\n|{stray}")
+            );
+        }
+    }
+
     #[test]
     fn it_generates_equivalent_table_markdown() {
         use pulldown_cmark::Parser;

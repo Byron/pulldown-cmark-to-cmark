@@ -7,8 +7,10 @@ use std::{
     borrow::Cow,
     collections::HashSet,
     fmt::{self, Write},
+    ops::Range,
 };
 use unicase::UniCase;
+use unicode_width::UnicodeWidthStr;
 
 /// Prefixes are written only when their line is written. Closing a container can
 /// therefore change the prefix after an HTML/code newline without adding a line.
@@ -112,10 +114,19 @@ enum Content {
     },
     Table {
         headers: Vec<String>,
+        /// Only collected when aligning tables.
+        rows: Vec<TableRow>,
     },
     Cell {
         text: String,
     },
+}
+
+/// Where the cells of a written table row are in the output.
+#[derive(Clone, Debug, Default)]
+struct TableRow {
+    cells: Vec<Range<usize>>,
+    delimiter: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -1271,9 +1282,20 @@ impl Renderer {
             }
             Tag::Table(_) => {
                 self.table_depth += 1;
-                frame.content = Content::Table { headers: Vec::new() };
+                frame.content = Content::Table {
+                    headers: Vec::new(),
+                    rows: Vec::new(),
+                };
             }
-            Tag::TableHead | Tag::TableRow => {}
+            Tag::TableHead | Tag::TableRow => {
+                if let Some(Frame {
+                    content: Content::Table { rows, .. },
+                    ..
+                }) = self.frames.last_mut().filter(|_| options.align_tables)
+                {
+                    rows.push(TableRow::default());
+                }
+            }
             Tag::TableCell => {
                 self.output.write_char('|')?;
                 frame.content = Content::Cell { text: String::new() };
@@ -1479,7 +1501,10 @@ impl Renderer {
                 self.last = Last::Inline;
             }
             Tag::FootnoteDefinition(_) => {}
-            Tag::Table(_) => {
+            Tag::Table(alignments) => {
+                if let Content::Table { rows, .. } = &frame.content {
+                    align_table(&mut self.output.text, &alignments, rows);
+                }
                 self.table_depth -= 1;
                 self.separator = options.newlines_after_table.max(2);
             }
@@ -1488,13 +1513,16 @@ impl Renderer {
                     return Err(Error::UnexpectedEvent);
                 };
                 let Some(Frame {
-                    content: Content::Table { headers },
+                    content: Content::Table { headers, rows },
                     ..
                 }) = self.frames.iter_mut().rev().find(|f| matches!(f.tag, Tag::Table(_)))
                 else {
                     return Err(Error::UnexpectedEvent);
                 };
                 headers.push(text);
+                if let Some(row) = rows.last_mut().filter(|row| !row.delimiter) {
+                    row.cells.push(frame.start..self.output.text.len());
+                }
             }
             Tag::TableRow | Tag::TableHead => {
                 self.output.write_char('|')?;
@@ -1502,20 +1530,30 @@ impl Renderer {
                     self.output.newline()?;
                     let Some(Frame {
                         tag: Tag::Table(alignments),
-                        content: Content::Table { headers },
+                        content: Content::Table { headers, rows },
                         ..
-                    }) = self.frames.last()
+                    }) = self.frames.last_mut()
                     else {
                         return Err(Error::UnexpectedEvent);
                     };
+                    let mut delimiters = TableRow {
+                        delimiter: true,
+                        ..Default::default()
+                    };
                     for (alignment, header) in alignments.iter().zip(headers) {
                         self.output.write_char('|')?;
+                        let start = self.output.text.len();
                         let minimum = match alignment {
                             Alignment::None => 1,
                             Alignment::Center => 3,
                             _ => 2,
                         };
-                        let width = header.chars().count().max(minimum);
+                        // Aligned tables widen this once all rows are known.
+                        let width = if options.align_tables {
+                            minimum
+                        } else {
+                            header.chars().count().max(minimum)
+                        };
                         for col in 0..width {
                             self.output.write_char(
                                 if col == 0 && matches!(alignment, Alignment::Left | Alignment::Center)
@@ -1527,6 +1565,10 @@ impl Renderer {
                                 },
                             )?;
                         }
+                        delimiters.cells.push(start..self.output.text.len());
+                    }
+                    if options.align_tables {
+                        rows.push(delimiters);
                     }
                     self.output.write_char('|')?;
                 }
@@ -1692,6 +1734,50 @@ impl Renderer {
         self.reference_labels.clear();
         Ok(output)
     }
+}
+
+/// Pad the cells of a completed table in place. Cells hold no line breaks, so
+/// inserting around them leaves the container prefixes between rows untouched.
+fn align_table(output: &mut String, alignments: &[Alignment], rows: &[TableRow]) {
+    let Some(table_start) = rows.iter().flat_map(|row| &row.cells).next().map(|cell| cell.start) else {
+        return;
+    };
+    // Three dashes are the conventional minimum for a delimiter cell.
+    let mut widths = vec![3; rows.iter().map(|row| row.cells.len()).max().unwrap_or(0)];
+    for row in rows {
+        for (width, cell) in widths.iter_mut().zip(&row.cells) {
+            *width = output[cell.clone()].width().max(*width);
+        }
+    }
+    let mut aligned = String::new();
+    let mut copied = table_start;
+    for row in rows {
+        for (column, cell) in row.cells.iter().enumerate() {
+            let text = &output[cell.clone()];
+            let padding = widths[column] - text.width();
+            aligned.push_str(&output[copied..cell.start]);
+            aligned.push(' ');
+            if row.delimiter {
+                // The second position is inside the dashes for every alignment.
+                aligned.push_str(&text[..1]);
+                aligned.extend(std::iter::repeat('-').take(padding));
+                aligned.push_str(&text[1..]);
+            } else {
+                let before = match alignments.get(column) {
+                    Some(Alignment::Right) => padding,
+                    Some(Alignment::Center) => padding / 2,
+                    _ => 0,
+                };
+                aligned.extend(std::iter::repeat(' ').take(before));
+                aligned.push_str(text);
+                aligned.extend(std::iter::repeat(' ').take(padding - before));
+            }
+            aligned.push(' ');
+            copied = cell.end;
+        }
+    }
+    aligned.push_str(&output[copied..]);
+    output.replace_range(table_start.., &aligned);
 }
 
 // A single paragraph in a single item cannot make a list loose by itself.
