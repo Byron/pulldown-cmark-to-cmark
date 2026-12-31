@@ -155,6 +155,14 @@ pub struct Options<'a> {
     /// [`Self::validate`] rejects HTML output with either symbolic parser extension.
     /// Original HTML events are written unchanged regardless of this preference.
     pub use_html_for_super_sub_script: bool,
+    /// Pad table cells so that columns line up when the Markdown source is viewed
+    /// in a monospace font. Padding follows each column's alignment, and widths are
+    /// measured in terminal columns, so wide characters like CJK count as two.
+    /// Defaults to `false`, which writes tables without padding.
+    ///
+    /// Every row is padded to the widest cell of each column, so a single long cell
+    /// increases the size of all rows.
+    pub align_tables: bool,
 }
 
 const DEFAULT_OPTIONS: Options<'_> = Options {
@@ -176,6 +184,7 @@ const DEFAULT_OPTIONS: Options<'_> = Options {
     emphasis_token: '*',
     strong_token: "**",
     use_html_for_super_sub_script: false,
+    align_tables: false,
 };
 
 impl Default for Options<'_> {

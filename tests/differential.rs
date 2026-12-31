@@ -286,10 +286,16 @@ fn repository_fixtures() {
     let mut checks = Checks::default();
     for (_, flags) in profiles() {
         for path in &paths {
-            let failures = checks.failed;
-            checks.check(&std::fs::read_to_string(path).unwrap(), flags, &Options::default());
-            if checks.failed != failures {
-                eprintln!("Fixture: {} ({flags:?})", path.display());
+            for align_tables in [false, true] {
+                let options = Options {
+                    align_tables,
+                    ..Options::default()
+                };
+                let failures = checks.failed;
+                checks.check(&std::fs::read_to_string(path).unwrap(), flags, &options);
+                if checks.failed != failures {
+                    eprintln!("Fixture: {} ({flags:?}, align_tables={align_tables})", path.display());
+                }
             }
         }
     }
@@ -310,7 +316,13 @@ fn retained_regressions(multiline: bool) {
     let mut checks = Checks::default();
     for (_, flags) in profiles() {
         for input in REGRESSIONS.iter().filter(|input| input.contains('\n') == multiline) {
-            checks.check(input, flags, &Options::default());
+            for align_tables in [false, true] {
+                let options = Options {
+                    align_tables,
+                    ..Options::default()
+                };
+                checks.check(input, flags, &options);
+            }
         }
     }
     checks.finish("Retained regressions");

@@ -127,6 +127,10 @@ ordered markers stop at Markdown's nine-digit maximum.
 parser recognizes symbolic superscripts or subscripts is rejected: HTML would
 produce different event types. Existing HTML events are preserved either way.
 
+`align_tables` defaults to `false`. Enabling it pads table cells so that columns
+line up in the Markdown source, following each column's alignment and measuring
+the displayed width of wide characters.
+
 The finite configuration matrix has 32,768 known parser bit patterns and 192
 marker/boolean combinations. **491,520 configurations are accepted; 5,799,936
 are rejected** (5,505,024 for unsupported parser flags and 294,912 for the
