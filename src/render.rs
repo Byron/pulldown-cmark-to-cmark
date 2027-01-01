@@ -1589,8 +1589,13 @@ impl Renderer {
     ) -> String {
         let mut escaped = String::with_capacity(text.len());
         let in_table = self.in_table();
-        // Table cells only contain inlines, so block markers need no escaping.
-        let line_start = !in_table
+        let inline_only = in_table
+            || self
+                .frames
+                .iter()
+                .any(|f| matches!(f.content, Content::Heading { setext: false }));
+        // Table cells and ATX headings only contain inlines, so block markers need no escaping.
+        let line_start = !inline_only
             && (self.output.line_start
                 || self.output.text.is_empty()
                 || self.frames.last().is_some_and(|f| f.start == self.output.text.len()));
@@ -1627,7 +1632,7 @@ impl Renderer {
                 _ => {
                     if matches!(c, '*' | '[' | ']' | '`' | '<' | '~')
                         || (c == '\\' && text[i + 1..].chars().next().map_or(true, |c| c.is_ascii_punctuation()))
-                        || (c == '>' && i == 0 && !in_table)
+                        || (c == '>' && i == 0 && !inline_only)
                         || (c == '^'
                             && (self.parser_options.contains(ParserOptions::ENABLE_SUPERSCRIPT)
                                 || !text[..i].chars().next_back().is_some_and(char::is_alphanumeric)))
@@ -1648,7 +1653,7 @@ impl Renderer {
                         || (c == '#' && (i == 0 && !in_table || heading))
                         || (matches!(c, '-' | '+' | '=') && i == 0 && line_start && marker_end)
                         || (matches!(c, '.' | ')')
-                            && !in_table
+                            && !inline_only
                             && i > 0
                             && text[..i].bytes().all(|c| c.is_ascii_digit()))
                         || (c == '!' && i + 1 == text.len() && link_next)

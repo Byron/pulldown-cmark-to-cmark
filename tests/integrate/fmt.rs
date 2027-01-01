@@ -1850,7 +1850,7 @@ mod list {
 }
 
 mod heading {
-    use super::assert_events_eq_both;
+    use super::{assert_events_eq_both, fmts_both};
 
     #[test]
     fn heading_with_classes_and_attrs() {
@@ -1862,6 +1862,12 @@ mod heading {
         assert_events_eq_both("Heading #\n====");
         assert_events_eq_both("Heading \\#\n====");
         assert_events_eq_both("# Heading \\#");
+    }
+    #[test]
+    fn atx_heading_does_not_escape_block_markers() {
+        for input in ["### 1. Title", "## 2) Step", "# - Item", "## > Quote"] {
+            assert_eq!(fmts_both(input), input);
+        }
     }
 }
 
